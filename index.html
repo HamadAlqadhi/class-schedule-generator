@@ -1484,11 +1484,11 @@ body.cmp-open .wrap{padding-bottom:120px}
       <p class="zempty" id="coreEmpty">لا مواد أساسية — ستُبنى الجداول من البديلة وحدها.</p>
     </div>
     <div class="zone">
-      <div class="zhead"><b>المواد البديلة</b><span class="zsub">اختياري — يُكمَّل منها جدولك حتى الحد الأعلى</span></div>
+      <div class="zhead"><b>المواد البديلة</b><span class="zsub">اختياري — يُكمَّل منها جدولك إلى المجموع المطلوب</span></div>
       <div class="chips" id="pool"></div>
       <p class="zempty" id="poolEmpty">محتار بين أكثر من مادة؟ أشّر عليها <b>«بديلة»</b> في القائمة، ويجرّب الموقع كل مجموعات المواد الممكنة منها.</p>
       <div class="limit" id="limitBox" hidden>
-        <span class="ll">الحد الأعلى</span>
+        <span class="ll">المجموع المطلوب</span>
         <div class="seg" role="radiogroup" aria-label="نوع الحد">
           <button type="button" role="radio" data-mode="count">عدد المواد</button>
           <button type="button" role="radio" data-mode="hours">الساعات</button>
@@ -1523,7 +1523,7 @@ body.cmp-open .wrap{padding-bottom:120px}
 
 <section class="step" id="results" style="display:none">
   <div class="combos" id="combosBox" hidden>
-    <div class="cohead"><b>مجموعات المواد الممكنة</b><span class="cocore" id="coCore"></span></div>
+    <div class="cohead"><b>مجموعات المواد الممكنة</b><span class="cocore" id="coCore"></span><span class="cocore" id="coMore"></span></div>
     <div class="cotabs" id="cotabs" role="tablist" aria-label="مجموعات المواد"></div>
     <p class="conote" id="coNote"></p>
   </div>
@@ -1664,9 +1664,9 @@ body.cmp-open .wrap{padding-bottom:120px}
     <div class="slider">
       <div class="slabel">
         <span>الحد الأقصى لساعات البريك في الأسبوع</span>
-        <output id="maxBreakOut">0</output>
+        <output id="maxBreakOut">100</output>
       </div>
-      <input type="range" id="maxBreak" min="0" max="100" step="1" value="0">
+      <input type="range" id="maxBreak" min="0" max="100" step="1" value="100">
       <div class="sends"><span>0</span><span>100</span></div>
     </div>
 
@@ -4066,6 +4066,7 @@ function resetMajorData() {
   ALL = [];
   SCHEDULES = [];
   COMBOS = [];
+  COMBOS_ALL = [];
   CUR = [];
   $("stamp").textContent = "لم تُقرأ أي شعبة بعد";
   note("parseErr", "");
@@ -4249,7 +4250,9 @@ const LIMIT = {
 
 let CUR = [];
 
-let COMBOS = [], COMBO_AT = 0;
+let COMBOS = [], COMBO_AT = 0, COMBOS_ALL = [];
+
+const COMBO_SHOW = 30;
 
 const corePart = () => [ ...SELECTED ].filter(c => !POOL.includes(c));
 
@@ -4296,10 +4299,11 @@ function renderLimit() {
   $("limInc").disabled = v >= max;
   if (LIMIT.mode === "count") {
     const room = v - core.length;
-    $("limHint").textContent = core.length ? `${core.length} أساسية + حتى ${room} من البديلة · المجموع ${v} مواد على الأكثر` : `حتى ${v} مواد من البديلة`;
+    const n = k => countWord(k, "مادة واحدة", "مادتان", "مواد", "مادة");
+    $("limHint").textContent = core.length ? `${core.length} أساسية + ${n(room)} من البديلة · المجموع ${n(v)} بالضبط` : `${n(v)} بالضبط من البديلة، وتُعرض كل مجموعة ممكنة`;
   } else {
     const ch = sumHours(core), room = v - ch;
-    $("limHint").textContent = room < 0 ? `ساعات الأساسية (${ch}) تتجاوز الحد — ارفع الحد أو انقل مادة إلى البديلة` : `الأساسية ${hoursWord(ch)} · يبقى ${hoursWord(room)} للبديلة · المجموع ${v} على الأكثر`;
+    $("limHint").textContent = room < 0 ? `ساعات الأساسية (${ch}) أكثر من المطلوب — ارفع المجموع أو انقل مادة إلى البديلة` : room === 0 ? `ساعات الأساسية تساوي المطلوب — ارفع المجموع لتدخل مواد من البديلة` : (ch ? `الأساسية ${hoursWord(ch)} · ${hoursWord(room)} من البديلة · المجموع ${hoursWord(v)} بالضبط` : `${hoursWord(v)} بالضبط من البديلة، وتُعرض كل مجموعة ممكنة`);
   }
 }
 
@@ -4415,45 +4419,41 @@ const SEARCH_MS = 6e3;
 function findCombos(core, pool, opts, rows, maxBreak, slots) {
   const deadline = performance.now() + SEARCH_MS;
   const lim = limitValue(), coreH = sumHours(core);
-  const fits = sub => LIMIT.mode === "count" ? core.length + sub.length <= lim : coreH + sumHours(sub) <= lim;
-  const maxK = LIMIT.mode === "count" ? Math.max(0, Math.min(pool.length, lim - core.length)) : pool.length;
   const hrs = pool.map(courseHours);
-  function* ofSize(k, from = 0, picked = [], h = coreH) {
-    if (picked.length === k) {
+  const need = LIMIT.mode === "count" ? lim - core.length : null;
+  function* pick(from = 0, picked = [], h = coreH) {
+    if (LIMIT.mode === "count" ? picked.length === need : h === lim) {
       yield picked.slice();
       return;
     }
-    for (let i = from; i <= pool.length - (k - picked.length); i++) {
-      if (LIMIT.mode === "hours" && h + hrs[i] > lim) continue;
+    for (let i = from; i < pool.length; i++) {
+      if (LIMIT.mode === "count" ? pool.length - i < need - picked.length : h + hrs[i] > lim) continue;
       picked.push(i);
-      yield* ofSize(k, i + 1, picked, h + hrs[i]);
+      yield* pick(i + 1, picked, h + hrs[i]);
       picked.pop();
     }
   }
   const found = [];
   let timedOut = false;
-  outer: for (let k = maxK; k >= 0; k--) {
-    for (const idx of ofSize(k)) {
-      if (performance.now() > deadline) {
-        timedOut = true;
-        break outer;
-      }
-      if (!core.length && !idx.length) continue;
-      if (found.some(f => idx.every(i => f.set.has(i)))) continue;
-      const sub = idx.map(i => pool[i]);
-      const courses = core.concat(sub);
-      if (examConflict(rows, courses).length) continue;
-      const probe = generate(courses, opts, maxBreak, slots, 1, deadline);
-      if (probe.timedOut) {
-        timedOut = true;
-        break outer;
-      }
-      if (probe.results.length) found.push({
-        set: new Set(idx),
-        sub: sub,
-        courses: courses
-      });
+  for (const idx of pick()) {
+    if (performance.now() > deadline) {
+      timedOut = true;
+      break;
     }
+    if (!idx.length) continue;
+    const sub = idx.map(i => pool[i]);
+    const courses = core.concat(sub);
+    if (examConflict(rows, courses).length) continue;
+    const probe = generate(courses, opts, maxBreak, slots, 1, deadline);
+    if (probe.timedOut) {
+      timedOut = true;
+      break;
+    }
+    if (probe.results.length) found.push({
+      set: new Set(idx),
+      sub: sub,
+      courses: courses
+    });
   }
   for (const f of found) {
     const g = generate(f.courses, opts, maxBreak, slots, COMBO_CAP);
@@ -4473,8 +4473,8 @@ function findCombos(core, pool, opts, rows, maxBreak, slots) {
 
 function sortCombos(by) {
   const k = f => by === "days" ? f.bestDB : f.bestBD;
-  const load = f => LIMIT.mode === "hours" ? sumHours(f.courses) : f.courses.length;
-  COMBOS.sort((a, b) => load(b) - load(a) || k(a)[0] - k(b)[0] || k(a)[1] - k(b)[1] || sumHours(b.courses) - sumHours(a.courses));
+  COMBOS_ALL.sort((a, b) => k(a)[0] - k(b)[0] || k(a)[1] - k(b)[1] || sumHours(b.courses) - sumHours(a.courses));
+  COMBOS = COMBOS_ALL.slice(0, COMBO_SHOW);
 }
 
 function renderCombos() {
@@ -4483,6 +4483,7 @@ function renderCombos() {
   box.hidden = !multi;
   if (!multi) return;
   const core = COMBOS[0].courses.filter(c => !POOL.includes(c));
+  $("coMore").textContent = COMBOS_ALL.length > COMBOS.length ? `عُرضت أفضل ${COMBOS.length} مجموعة من ${COMBOS_ALL.length.toLocaleString("ar")}، مرتبة حسب «${$("sortBy").selectedOptions[0]?.textContent || ""}»` : "";
   $("coCore").textContent = core.length ? `الأساسية في كل المجموعات: ${core.map(c => PARSED.find(r => r.course === c)?.name || c).join("، ")}` : "";
   const tabs = $("cotabs");
   tabs.innerHTML = "";
@@ -4563,6 +4564,7 @@ $("gen").onclick = () => {
       return noteHTML("genErr", `<b>تعذّر إيجاد أي جدول مطابق للشروط.</b> ` + `لا يوجد توزيع للشعب المختارة يخلو من التعارض الزمني وفق الحد المحدد لساعات البريك (${maxBreak} ساعة). ${failHelp}`);
     }
     if (capped) note("genErr", `النتائج كثيرة جدًا — عُرضت أول ${HARD_CAP.toLocaleString("ar")} جدول فقط. قلّل ساعات البريك المسموحة لتضييق النتائج.`);
+    COMBOS_ALL = [];
     COMBOS = [ {
       sub: null,
       courses: core,
@@ -4572,15 +4574,15 @@ $("gen").onclick = () => {
   } else {
     if (LIMIT.mode === "hours" && sumHours(core) > limitValue()) {
       $("results").style.display = "none";
-      return note("genErr", `ساعات المواد الأساسية (${sumHours(core)}) تتجاوز الحد الأعلى (${limitValue()}). ارفع الحد أو انقل مادة إلى البديلة.`);
+      return note("genErr", `ساعات المواد الأساسية (${sumHours(core)}) أكثر من المجموع المطلوب (${limitValue()}). ارفع المجموع أو انقل مادة إلى البديلة.`);
     }
     const live = pool.filter(c => !poolOut.includes(c));
     const {combos: combos, timedOut: timedOut} = findCombos(core, live, opts, rows, maxBreak, slots);
     if (!combos.length) {
       $("results").style.display = "none";
-      return noteHTML("genErr", `<b>تعذّر إيجاد أي مجموعة مواد صالحة.</b> لا توجد مجموعة من المواد تحت الحد الأعلى تخلو من التعارض الزمني وتعارض الاختبارات ` + `وفق الحد المحدد لساعات البريك (${maxBreak} ساعة). ${failHelp}` + (timedOut ? ` توقّف البحث بعد ${SEARCH_MS / 1e3} ثوانٍ — قلّل عدد المواد البديلة.` : ""));
+      return noteHTML("genErr", `<b>تعذّر إيجاد أي مجموعة مواد صالحة.</b> لا توجد مجموعة مجموعها ${LIMIT.mode === "count" ? countWord(limitValue(), "مادة واحدة", "مادتان", "مواد", "مادة") : hoursWord(limitValue())} بالضبط تخلو من التعارض الزمني وتعارض الاختبارات ` + `وفق الحد المحدد لساعات البريك (${maxBreak} ساعة). جرّب تغيير المجموع المطلوب، أو ${failHelp.replace("يُقترح ", "")}` + (timedOut ? ` توقّف البحث بعد ${SEARCH_MS / 1e3} ثوانٍ — قلّل عدد المواد البديلة.` : ""));
     }
-    COMBOS = combos;
+    COMBOS_ALL = combos;
     sortCombos($("sortBy").value);
     const used = new Set(combos.flatMap(f => f.sub));
     const unused = timedOut ? [] : live.filter(c => !used.has(c));
@@ -4590,11 +4592,11 @@ $("gen").onclick = () => {
     for (const c of unused) {
       const withCore = core.concat(c);
       const ex = examConflict(rows, withCore).find(x => x.courses.includes(c));
-      const over = LIMIT.mode === "count" ? core.length + 1 > limitValue() : sumHours(withCore) > limitValue();
-      const why = over ? "تتجاوز الحد الأعلى" : ex ? `تتعارض في فترة الاختبار (${ex.period}) مع ${ex.courses.filter(x => x !== c).map(nameOf).join(" و")}` : "لا يوجد جدول يجمعها مع الأساسية بلا تعارض زمني ضمن حد البريك";
+      const over = LIMIT.mode === "hours" && sumHours(withCore) > limitValue();
+      const why = over ? "ساعاتها مع الأساسية أكثر من المجموع المطلوب" : ex ? `تتعارض في فترة الاختبار (${ex.period}) مع ${ex.courses.filter(x => x !== c).map(nameOf).join(" و")}` : "لا توجد مجموعة بالمجموع المطلوب تضمها بلا تعارض زمني ضمن حد البريك";
       notes.push(`«${nameOf(c)}» لم تدخل أي مجموعة: ${why}.`);
     }
-    if (timedOut) notes.push(`توقّف البحث بعد ${SEARCH_MS / 1e3} ثوانٍ، فقد تكون هناك مجموعات أخرى — قلّل المواد البديلة أو الحد الأعلى.`);
+    if (timedOut) notes.push(`توقّف البحث بعد ${SEARCH_MS / 1e3} ثوانٍ، فقد تكون هناك مجموعات أخرى — قلّل المواد البديلة أو غيّر المجموع المطلوب.`);
     $("coNote").textContent = notes.join(" ");
   }
   COMBO_AT = 0;
@@ -4617,8 +4619,9 @@ $("sortBy").onchange = () => {
   if (COMBOS.length > 1) {
     const cur = COMBOS[COMBO_AT];
     sortCombos($("sortBy").value);
-    COMBO_AT = COMBOS.indexOf(cur);
-    renderCombos();
+    COMBO_AT = Math.max(0, COMBOS.indexOf(cur));
+    showCombo();
+    return;
   }
   applySort();
 };
